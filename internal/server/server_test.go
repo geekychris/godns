@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/metrics"
-	"github.com/yourusername/godns/plugins/dnssec"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/metrics"
+	"github.com/geekychris/godns/plugins/dnssec"
 )
 
 // MockResolver is a mock implementation of the Resolver interface

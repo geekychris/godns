@@ -1,0 +1,33 @@
+# godns serving cloud-stack's service registry as DNS under svc.lab.hitorro.com.
+# Run: GODNS_REST_TOKEN=... GODNS_CLOUDSTACK_TOKEN=... godns -config cloudstack-config.yaml
+server:
+  address: "0.0.0.0"
+  port: 53
+  cache_ttl: "1h"        # does not apply to the cloudstack zone
+
+upstream:
+  servers: ["1.1.1.1:53", "8.8.8.8:53"]
+  timeout: "5s"
+
+plugins:
+  cloudstack:
+    enabled: true
+    url: "http://cloud-stack.lan:8080"
+    token: ""            # or GODNS_CLOUDSTACK_TOKEN
+    zone: "lab.hitorro.com"
+    max_staleness: "5m"  # SERVFAIL after this long without the feed
+    ttl: "5s"
+    resync_interval: "0s"
+    request_timeout: "10s"
+  memory:
+    enabled: true
+
+rest:
+  enabled: true
+  address: "127.0.0.1"
+  port: 8080
+  auth_token: ""         # or GODNS_REST_TOKEN; without it REST writes get 403
+
+logging:
+  level: "info"
+  format: "text"

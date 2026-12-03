@@ -34,29 +34,35 @@ GoDNS is structured as a modular application with the following components:
 godns/
 ├── cmd/
 │   ├── godns/          # Server executable entry point
-│   └── godns-client/   # Test client
+│   ├── godns-client/   # Test client
+│   └── godns-keygen/   # DNSSEC key generator
 ├── internal/
-│   ├── cache/          # DNS response caching
 │   ├── config/         # Configuration handling
-│   ├── forward/        # DNS forwarding logic
-│   ├── plugin/         # Plugin interface and management
-│   ├── resolver/       # Core DNS resolution logic
-│   ├── rest/           # REST API implementation
-│   └── server/         # DNS server implementation
+│   ├── metrics/        # Prometheus metrics
+│   ├── rest/           # REST API (bearer-token auth for writes)
+│   └── server/         # DNS server: cache, plugin dispatch, upstream forwarding
 ├── pkg/
-│   └── api/            # Public API for plugin development
+│   └── api/            # Public API for plugin development (Resolver, RecordProvider)
 └── plugins/
+    ├── cloudstack/     # cloud-stack service registry served as A/AAAA/SRV/TXT
+    ├── dnssec/         # DNSSEC signing and validation
     ├── file/           # File-based DNS resolution
     └── memory/         # In-memory DNS resolution with REST management
 ```
 
-The DNS resolution process follows these steps:
+Everything lives in `internal/server`: there are no separate cache, forward,
+plugin or resolver packages. The resolution process is:
 
-1. The server receives a DNS query
-2. It checks if the requested hostname matches any plugin patterns
-3. If a match is found, the query is forwarded to the appropriate plugin
-4. If no match is found or if the plugin cannot resolve, the query is forwarded to the upstream DNS server
-5. The response is cached (if caching is enabled) and returned to the client
+1. The server receives a DNS query.
+2. If a record provider (such as the `cloudstack` plugin) owns the name's zone,
+   it answers every record type for that name itself. These answers are never
+   cached by the server and never forwarded upstream, so health changes show up
+   immediately.
+3. Otherwise, for `A` queries, the in-memory cache is checked first, then the
+   registered resolver plugins in order of registration.
+4. If no plugin resolves the name, the query is forwarded to the upstream DNS servers.
+5. Successful `A` results are cached for `server.cache_ttl`. All other record
+   types are forwarded to upstream as-is.
 
 ## Plugin System
 
@@ -79,10 +85,15 @@ Plugins are registered with the server at startup and are consulted in order of 
 
 ### Built-in Plugins
 
-GoDNS comes with two example plugins:
+GoDNS comes with these plugins:
 
 1. **File Plugin**: Resolves hostnames based on entries in a hosts-style file
 2. **Memory Plugin**: Maintains an in-memory registry of hostnames and IP addresses, configurable via a REST API
+3. **CloudStack Plugin**: Serves cloud-stack's service registry as DNS (A/AAAA/SRV/TXT); see [below](#cloud-stack-service-registry-plugin)
+
+Zone-authoritative plugins such as CloudStack implement the optional
+`api.RecordProvider` interface (`Handles(qname)` / `Lookup(qname, qtype)`)
+rather than `Resolver`.
 ## Building and Running
 
 ### Prerequisites
@@ -94,7 +105,7 @@ GoDNS comes with two example plugins:
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/godns.git
+git clone https://github.com/geekychris/godns.git
 cd godns
 
 # Install dependencies
@@ -107,6 +118,8 @@ make build
 go build -o bin/godns cmd/godns/main.go
 go build -o bin/godns-client cmd/godns-client/main.go
 ```
+
+To install just the server: `go install github.com/geekychris/godns/cmd/godns@latest`.
 
 ### Running the Server
 
@@ -222,11 +235,123 @@ rest:
   enabled: true
   address: "0.0.0.0"
   port: 8080
+  # Bearer token required for writes (PUT/DELETE). Without it writes are
+  # refused with 403. Prefer the GODNS_REST_TOKEN environment variable.
+  auth_token: ""
 
 logging:
   level: "info"  # debug, info, warn, error
   format: "text" # text or json
 ```
+
+### REST API authentication
+
+`GET` endpoints (`/api/entries`, `/api/resolve/...`, `/api/health`, `/metrics`)
+are open. Anything that changes data (`PUT`, `DELETE`) requires
+`Authorization: Bearer <token>`, where the token is `rest.auth_token` or the
+`GODNS_REST_TOKEN` environment variable (the variable wins). Requests with a
+missing or wrong token get `401`. **If no token is configured, writes are
+refused with `403`** (fail closed), and a warning is logged at startup. This is
+a behaviour change for existing deployments: set a token to keep using
+`PUT`/`DELETE`.
+
+```bash
+export GODNS_REST_TOKEN=$(openssl rand -hex 24)   # also set on the server
+curl -X PUT http://localhost:8080/api/entries \
+  -H "Authorization: Bearer $GODNS_REST_TOKEN" -H "Content-Type: application/json" \
+  -d '{"hostname": "service.local", "ips": ["10.0.0.1"]}'
+```
+
+`godns-client` sends the token from `-token` or `$GODNS_REST_TOKEN`. The token
+travels in clear text over plain HTTP: keep the REST port on a trusted LAN or
+behind TLS.
+
+### Cloud-stack service registry plugin
+
+The `cloudstack` plugin makes godns the DNS face of cloud-stack's service
+registry, so any machine or pod can find a service by name without an HTTP
+client. It follows cloud-stack's change feed (`GET /v1/registry/watch?revision=N`,
+full resync on start or when a revision is missed) and keeps an in-memory copy.
+
+```yaml
+plugins:
+  cloudstack:
+    enabled: true
+    url: "http://cloud-stack.lan:8080"
+    token: ""                 # or GODNS_CLOUDSTACK_TOKEN
+    zone: "lab.hitorro.com"   # required
+    max_staleness: 5m         # serve last known data this long without the feed
+    ttl: 5s                   # TTL of answers
+    resync_interval: 0s       # optional periodic full resync (0 = off)
+    request_timeout: 10s      # connect/handshake timeout
+```
+
+Service names live under `svc.<zone>`:
+
+| Query | Answer |
+|-------|--------|
+| `A`/`AAAA` `<service>.svc.<zone>` | healthy instances of that family, weighted round-robin (weight 0 counts as 1, at most 8 records) |
+| `SRV` `_<app>._tcp.<service>.svc.<zone>` | one record per healthy instance: port, weight, target `<instance>.<service>.svc.<zone>` (resolvable; also in the additional section) |
+| `TXT` `<service>.svc.<zone>` | `url=<service url>`, `kind=<service kind>` |
+
+```console
+$ dig +short web.svc.lab.hitorro.com
+$ dig +short SRV _http._tcp.web.svc.lab.hitorro.com
+$ dig +short TXT web.svc.lab.hitorro.com
+```
+
+An unknown service is `NXDOMAIN`; a known service with no healthy instance (or
+no record of the requested type) is `NOERROR` with an empty answer. Zone names
+are answered locally and never forwarded or cached by godns. Unhealthy
+instances disappear as soon as cloud-stack reports them (resolvers may keep them
+for up to `ttl`).
+
+**Staleness.** While the feed is connected data is current. If cloud-stack is
+unreachable, godns keeps answering from the last known registry for
+`max_staleness` (default 5m), then returns `SERVFAIL` for the zone until it
+reconnects. On reconnect it performs a full resync, so changes made while
+disconnected (additions, deletions, health flips) are applied.
+
+The feed wire format is documented in
+[plugins/cloudstack/README.md](plugins/cloudstack/README.md); see also
+[examples/cloudstack-config.yaml](examples/cloudstack-config.yaml).
+
+#### Deployment and forwarding the zone
+
+Run godns on the LAN, for example on `spark` and on `mp-cluster` (two
+instances give redundancy; each follows the feed independently). Use UDP port
+53 directly (needs `CAP_NET_BIND_SERVICE` or root), or a high port plus a
+redirect. godns listens on UDP only. godns is authoritative for the zone and
+does not do health checks itself.
+
+Then forward only the zone to it, leaving everything else with your normal resolver.
+
+*CoreDNS* (Corefile):
+
+```
+lab.hitorro.com:53 {
+    forward . 192.168.1.10 192.168.1.11
+    cache 5
+}
+```
+
+*dnsmasq / OpenWrt / Pi-hole* (conditional forwarding, one `server=` per godns instance):
+
+```
+server=/lab.hitorro.com/192.168.1.10
+server=/lab.hitorro.com/192.168.1.11
+```
+
+On OpenWrt this is the "DNS forwardings" field as `/lab.hitorro.com/192.168.1.10`
+(or `uci add_list dhcp.@dnsmasq[0].server='/lab.hitorro.com/192.168.1.10'`).
+
+*Consumer routers*: look for "conditional forwarding", "domain-based DNS" or
+"DNS rules": set domain `lab.hitorro.com`, server = a godns address.
+
+*Kubernetes CoreDNS*: add the `lab.hitorro.com:53 { forward . ... }` block above
+to the `coredns` ConfigMap so pods can resolve services.
+
+Check it with `dig @192.168.1.10 web.svc.lab.hitorro.com`.
 
 ### DNSSEC (optional)
 
@@ -255,7 +380,7 @@ package myplugin
 import (
 	"net"
 	
-	"github.com/yourusername/godns/pkg/api"
+	"github.com/geekychris/godns/pkg/api"
 )
 
 type MyPlugin struct {
@@ -290,6 +415,7 @@ The REST API allows for runtime configuration and management:
 ```bash
 # Add or update a DNS entry
 curl -X PUT http://localhost:8080/api/entries \
+  -H "Authorization: Bearer $GODNS_REST_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "hostname": "service.local",
@@ -300,7 +426,8 @@ curl -X PUT http://localhost:8080/api/entries \
 curl http://localhost:8080/api/entries/service.local
 
 # Delete an entry
-curl -X DELETE http://localhost:8080/api/entries/service.local
+curl -X DELETE http://localhost:8080/api/entries/service.local \
+  -H "Authorization: Bearer $GODNS_REST_TOKEN"
 ```
 ## Examples
 
@@ -368,6 +495,7 @@ plugins:
 Add entries using the REST API:
 ```bash
 curl -X PUT http://localhost:8080/api/entries \
+  -H "Authorization: Bearer $GODNS_REST_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "hostname": "api.local",
@@ -381,7 +509,8 @@ curl http://localhost:8080/api/entries
 curl http://localhost:8080/api/entries/api.local
 
 # Delete an entry
-curl -X DELETE http://localhost:8080/api/entries/api.local
+curl -X DELETE http://localhost:8080/api/entries/api.local \
+  -H "Authorization: Bearer $GODNS_REST_TOKEN"
 ```
 
 Query the hostname:
@@ -407,6 +536,8 @@ The client tool supports various options:
 #        REST API server address (default "localhost")
 #   -rest-port int
 #        REST API server port (default 8080)
+#   -token string
+#        Bearer token for REST writes (default $GODNS_REST_TOKEN)
 #   -timeout duration
 #        Timeout for operations (default 5s)
 ```

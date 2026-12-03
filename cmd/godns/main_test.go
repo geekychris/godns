@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/server"
-	"github.com/yourusername/godns/plugins/memory"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/server"
+	"github.com/geekychris/godns/plugins/memory"
 )
 
 func TestRegisterPlugins(t *testing.T) {

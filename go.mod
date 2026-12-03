@@ -1,4 +1,4 @@
-module github.com/yourusername/godns
+module github.com/geekychris/godns
 
 go 1.26.0
 

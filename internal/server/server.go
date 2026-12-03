@@ -11,11 +11,11 @@ import (
 	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/metrics"
-	"github.com/yourusername/godns/internal/rest"
-	"github.com/yourusername/godns/pkg/api"
-	"github.com/yourusername/godns/plugins/dnssec"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/metrics"
+	"github.com/geekychris/godns/internal/rest"
+	"github.com/geekychris/godns/pkg/api"
+	"github.com/geekychris/godns/plugins/dnssec"
 )
 
 // DNSServer represents the DNS server
@@ -26,6 +26,7 @@ type DNSServer struct {
 	cacheMutex   sync.RWMutex
 	resolvers    []api.Resolver
 	resolverLock sync.RWMutex
+	providers    []api.RecordProvider
 	logger       *logrus.Logger
 	metrics      *metrics.Metrics
 	restServer   rest.Server
@@ -70,6 +71,103 @@ func (s *DNSServer) RegisterResolver(resolver api.Resolver) {
 
 	s.resolvers = append(s.resolvers, resolver)
 	s.logger.Infof("Registered resolver: %s", resolver.Name())
+}
+
+// RegisterRecordProvider registers a zone-authoritative record provider.
+// Queries for names the provider Handles are answered by it for every
+// record type, bypassing the cache and the upstream forwarder.
+func (s *DNSServer) RegisterRecordProvider(p api.RecordProvider) {
+	s.resolverLock.Lock()
+	defer s.resolverLock.Unlock()
+
+	for _, existing := range s.providers {
+		if existing.Name() == p.Name() {
+			s.logger.Warnf("Record provider with name %s already registered", p.Name())
+			return
+		}
+	}
+	s.providers = append(s.providers, p)
+	s.logger.Infof("Registered record provider: %s", p.Name())
+}
+
+// providerFor returns the provider responsible for qname, if any.
+func (s *DNSServer) providerFor(qname string) api.RecordProvider {
+	s.resolverLock.RLock()
+	defer s.resolverLock.RUnlock()
+
+	name := strings.ToLower(strings.TrimSuffix(qname, "."))
+	for _, p := range s.providers {
+		if p.Handles(name) {
+			return p
+		}
+	}
+	return nil
+}
+
+// answerFromProvider fills m from a provider's answer to q. Provider zones
+// are never cached or forwarded, so health changes and staleness limits take
+// effect immediately.
+func (s *DNSServer) answerFromProvider(m *dns.Msg, r *dns.Msg, q dns.Question, p api.RecordProvider) {
+	start := time.Now()
+	name := strings.ToLower(strings.TrimSuffix(q.Name, "."))
+	res, err := p.Lookup(name, q.Qtype)
+	if err != nil {
+		s.logger.Warnf("Record provider %s failed for %s: %v", p.Name(), name, err)
+		s.metrics.IncPluginFailure(p.Name())
+		m.SetRcode(r, dns.RcodeServerFailure)
+		s.metrics.ObserveQueryLatency(metrics.StrategyFailed, time.Since(start))
+		return
+	}
+
+	if res.Rcode == api.RcodeNameErr {
+		m.SetRcode(r, dns.RcodeNameError)
+		s.metrics.ObserveQueryLatency(metrics.StrategyPlugin, time.Since(start))
+		return
+	}
+
+	// Group answers into RRsets (same owner and type) so each is signed once.
+	var order []string
+	sets := map[string][]dns.RR{}
+	for _, rec := range res.Answers {
+		rr := recordToRR(rec, res.TTL)
+		if rr == nil {
+			continue
+		}
+		k := fmt.Sprintf("%s/%d", rr.Header().Name, rr.Header().Rrtype)
+		if _, ok := sets[k]; !ok {
+			order = append(order, k)
+		}
+		sets[k] = append(sets[k], rr)
+	}
+	for _, k := range order {
+		m.Answer = append(m.Answer, s.signRRset(sets[k])...)
+	}
+	for _, rec := range res.Extra {
+		if rr := recordToRR(rec, res.TTL); rr != nil {
+			m.Extra = append(m.Extra, rr)
+		}
+	}
+	s.metrics.ObserveQueryLatency(metrics.StrategyPlugin, time.Since(start))
+}
+
+// recordToRR converts a provider record to a DNS RR (nil if unsupported).
+func recordToRR(rec api.Record, ttl uint32) dns.RR {
+	hdr := dns.RR_Header{Name: dns.Fqdn(rec.Name), Rrtype: rec.Type, Class: dns.ClassINET, Ttl: ttl}
+	switch rec.Type {
+	case dns.TypeA:
+		if ip := rec.IP.To4(); ip != nil {
+			return &dns.A{Hdr: hdr, A: ip}
+		}
+	case dns.TypeAAAA:
+		if len(rec.IP) == net.IPv6len && rec.IP.To4() == nil {
+			return &dns.AAAA{Hdr: hdr, AAAA: rec.IP}
+		}
+	case dns.TypeSRV:
+		return &dns.SRV{Hdr: hdr, Priority: rec.Priority, Weight: rec.Weight, Port: rec.Port, Target: dns.Fqdn(rec.Target)}
+	case dns.TypeTXT:
+		return &dns.TXT{Hdr: hdr, Txt: rec.Text}
+	}
+	return nil
 }
 
 // ResolverCount returns the number of resolvers currently registered
@@ -173,7 +271,17 @@ questionLoop:
 	for _, q := range r.Question {
 		s.logger.Debugf("Received query for %s (type: %d)", q.Name, q.Qtype)
 
+		provider := s.providerFor(q.Name)
+
 		switch {
+		case q.Qtype == dns.TypeDNSKEY && s.signer != nil && s.signer.MatchesZone(q.Name):
+			dnskey := s.signer.DNSKEY()
+			rrset := s.signRRset([]dns.RR{dnskey})
+			m.Answer = append(m.Answer, rrset...)
+
+		case provider != nil:
+			s.answerFromProvider(m, r, q, provider)
+
 		case q.Qtype == dns.TypeA:
 			start := time.Now()
 			hostname := q.Name
@@ -284,11 +392,6 @@ questionLoop:
 
 				s.metrics.ObserveQueryLatency(metrics.StrategyFailed, time.Since(start))
 			}
-
-		case q.Qtype == dns.TypeDNSKEY && s.signer != nil && s.signer.MatchesZone(q.Name):
-			dnskey := s.signer.DNSKEY()
-			rrset := s.signRRset([]dns.RR{dnskey})
-			m.Answer = append(m.Answer, rrset...)
 
 		default:
 			// For all other record types, forward directly to upstream

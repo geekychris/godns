@@ -36,6 +36,8 @@ type UpstreamConfig struct {
 type PluginsConfig struct {
 	File   FilePluginConfig   `yaml:"file"`
 	Memory MemoryPluginConfig `yaml:"memory"`
+	// CloudStack serves cloud-stack's service registry as DNS records.
+	CloudStack CloudStackPluginConfig `yaml:"cloudstack"`
 	// Add other plugin configs here as needed
 }
 
@@ -52,11 +54,36 @@ type MemoryPluginConfig struct {
 	Entries []map[string]interface{} `yaml:"entries"`
 }
 
+// CloudStackPluginConfig configures the cloud-stack service registry plugin.
+type CloudStackPluginConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// URL is the base URL of cloud-stack, e.g. http://cloud-stack.lan:8080.
+	URL string `yaml:"url"`
+	// Token is sent as a bearer token to cloud-stack. May also be set with
+	// GODNS_CLOUDSTACK_TOKEN.
+	Token string `yaml:"token"`
+	// Zone is the DNS zone served, e.g. lab.hitorro.com. Service names live
+	// under svc.<zone>.
+	Zone string `yaml:"zone"`
+	// MaxStaleness bounds how long the last known registry is served after
+	// losing contact with cloud-stack; beyond it queries get SERVFAIL.
+	MaxStaleness time.Duration `yaml:"max_staleness"`
+	// TTL is the TTL of answers.
+	TTL time.Duration `yaml:"ttl"`
+	// ResyncInterval forces a periodic full resync (0 disables).
+	ResyncInterval time.Duration `yaml:"resync_interval"`
+	// RequestTimeout bounds snapshot requests and the watch handshake.
+	RequestTimeout time.Duration `yaml:"request_timeout"`
+}
+
 // RESTConfig contains REST API settings
 type RESTConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	Address string `yaml:"address"`
 	Port    int    `yaml:"port"`
+	// AuthToken is the bearer token required for REST writes (PUT/DELETE).
+	// When empty, writes are refused. May also be set with GODNS_REST_TOKEN.
+	AuthToken string `yaml:"auth_token"`
 }
 
 // LoggingConfig contains logging settings
@@ -173,7 +200,36 @@ func LoadConfig(path string) (*Config, error) {
 		}
 	}
 
+	// Environment overrides keep secrets out of config files.
+	if v := os.Getenv("GODNS_REST_TOKEN"); v != "" {
+		config.REST.AuthToken = v
+	}
+	if v := os.Getenv("GODNS_CLOUDSTACK_TOKEN"); v != "" {
+		config.Plugins.CloudStack.Token = v
+	}
+
+	if err := validateCloudStack(&config.Plugins.CloudStack); err != nil {
+		return nil, err
+	}
+
 	return config, nil
+}
+
+// validateCloudStack checks the cloudstack plugin settings when enabled.
+func validateCloudStack(c *CloudStackPluginConfig) error {
+	if !c.Enabled {
+		return nil
+	}
+	if c.URL == "" {
+		return fmt.Errorf("plugins.cloudstack.url is required when the plugin is enabled")
+	}
+	if c.Zone == "" {
+		return fmt.Errorf("plugins.cloudstack.zone is required when the plugin is enabled")
+	}
+	if c.MaxStaleness < 0 || c.TTL < 0 || c.ResyncInterval < 0 || c.RequestTimeout < 0 {
+		return fmt.Errorf("plugins.cloudstack durations must not be negative")
+	}
+	return nil
 }
 
 // applyDefaults sets default values for configuration options
@@ -211,6 +267,17 @@ func applyDefaults(config *Config) {
 	}
 	if config.Logging.Format == "" {
 		config.Logging.Format = "text"
+	}
+
+	// CloudStack plugin defaults
+	if config.Plugins.CloudStack.MaxStaleness == 0 {
+		config.Plugins.CloudStack.MaxStaleness = 5 * time.Minute
+	}
+	if config.Plugins.CloudStack.TTL == 0 {
+		config.Plugins.CloudStack.TTL = 5 * time.Second
+	}
+	if config.Plugins.CloudStack.RequestTimeout == 0 {
+		config.Plugins.CloudStack.RequestTimeout = 10 * time.Second
 	}
 
 	// DNSSEC defaults

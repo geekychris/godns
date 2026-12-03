@@ -1,0 +1,7 @@
+*.log
+/godns
+/godns-client
+/godns-keygen
+/bin/
+*.test
+*.out

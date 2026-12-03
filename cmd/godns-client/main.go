@@ -21,6 +21,7 @@ type config struct {
 	dnsPort    int
 	restServer string
 	restPort   int
+	token      string
 	timeout    time.Duration
 	command    string
 	hostname   string
@@ -79,6 +80,7 @@ func parseFlags() *config {
 	flag.IntVar(&cfg.dnsPort, "dns-port", 53, "DNS server port")
 	flag.StringVar(&cfg.restServer, "rest-server", "localhost", "REST API server address")
 	flag.IntVar(&cfg.restPort, "rest-port", 8080, "REST API server port")
+	flag.StringVar(&cfg.token, "token", os.Getenv("GODNS_REST_TOKEN"), "Bearer token for REST writes (default $GODNS_REST_TOKEN)")
 	flag.DurationVar(&cfg.timeout, "timeout", 5*time.Second, "Timeout for operations")
 
 	// Custom usage function for better help output
@@ -292,6 +294,7 @@ func addCommand(cfg *config) error {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	setAuth(req, cfg.token)
 
 	client := &http.Client{
 		Timeout: cfg.timeout,
@@ -328,6 +331,8 @@ func deleteCommand(cfg *config) error {
 	if err != nil {
 		return fmt.Errorf("failed to create request: %v", err)
 	}
+
+	setAuth(req, cfg.token)
 
 	client := &http.Client{
 		Timeout: cfg.timeout,
@@ -371,4 +376,11 @@ func parseErrorResponse(body []byte) error {
 	}
 
 	return fmt.Errorf("server returned an error: %s", errResp.Error)
+}
+
+// setAuth adds the bearer token, if any, to a REST write request.
+func setAuth(req *http.Request, token string) {
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 }

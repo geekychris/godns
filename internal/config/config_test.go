@@ -314,3 +314,61 @@ func TestSaveConfig_WriteError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "error writing config file")
 }
+
+func writeTempConfig(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.yaml")
+	require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	return p
+}
+
+func TestCloudstackConfig(t *testing.T) {
+	t.Setenv("GODNS_REST_TOKEN", "")
+	t.Setenv("GODNS_CLOUDSTACK_TOKEN", "")
+
+	t.Run("defaults", func(t *testing.T) {
+		cfg := CreateDefaultConfig()
+		assert.False(t, cfg.Plugins.CloudStack.Enabled)
+		assert.Equal(t, 5*time.Minute, cfg.Plugins.CloudStack.MaxStaleness)
+		assert.Equal(t, 5*time.Second, cfg.Plugins.CloudStack.TTL)
+		assert.Empty(t, cfg.REST.AuthToken)
+	})
+
+	t.Run("parses durations and token", func(t *testing.T) {
+		cfg, err := LoadConfig(writeTempConfig(t, `
+plugins:
+  cloudstack:
+    enabled: true
+    url: http://cs:8080
+    zone: lab.hitorro.com
+    max_staleness: 90s
+    ttl: 10s
+    resync_interval: 1h
+rest:
+  auth_token: s3cret
+`))
+		require.NoError(t, err)
+		assert.Equal(t, 90*time.Second, cfg.Plugins.CloudStack.MaxStaleness)
+		assert.Equal(t, 10*time.Second, cfg.Plugins.CloudStack.TTL)
+		assert.Equal(t, time.Hour, cfg.Plugins.CloudStack.ResyncInterval)
+		assert.Equal(t, "s3cret", cfg.REST.AuthToken)
+	})
+
+	t.Run("required fields when enabled", func(t *testing.T) {
+		_, err := LoadConfig(writeTempConfig(t, "plugins:\n  cloudstack:\n    enabled: true\n    zone: z.example\n"))
+		assert.ErrorContains(t, err, "url")
+		_, err = LoadConfig(writeTempConfig(t, "plugins:\n  cloudstack:\n    enabled: true\n    url: http://x\n"))
+		assert.ErrorContains(t, err, "zone")
+		_, err = LoadConfig(writeTempConfig(t, "plugins:\n  cloudstack:\n    enabled: false\n"))
+		assert.NoError(t, err)
+	})
+
+	t.Run("env overrides", func(t *testing.T) {
+		t.Setenv("GODNS_REST_TOKEN", "fromenv")
+		t.Setenv("GODNS_CLOUDSTACK_TOKEN", "csenv")
+		cfg, err := LoadConfig(writeTempConfig(t, "rest:\n  auth_token: fromfile\n"))
+		require.NoError(t, err)
+		assert.Equal(t, "fromenv", cfg.REST.AuthToken)
+		assert.Equal(t, "csenv", cfg.Plugins.CloudStack.Token)
+	})
+}

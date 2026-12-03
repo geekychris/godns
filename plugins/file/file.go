@@ -11,7 +11,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	"github.com/yourusername/godns/pkg/api"
+	"github.com/geekychris/godns/pkg/api"
 )
 
 // FilePlugin implements the Resolver interface for DNS resolution from a file
