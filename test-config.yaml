@@ -27,6 +27,7 @@ rest:
   enabled: true
   address: "127.0.0.1"
   port: 10080  # Using non-privileged port for testing
+  auth_token: "test-token"  # writes need: Authorization: Bearer test-token
 
 logging:
   level: "debug"  # Set to debug for verbose logging
