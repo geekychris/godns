@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/geekychris/godns/internal/config"
 	"github.com/geekychris/godns/internal/rest"
 	"github.com/geekychris/godns/internal/server"
+	"github.com/geekychris/godns/plugins/cloudstack"
 	"github.com/geekychris/godns/plugins/dnssec"
 	"github.com/geekychris/godns/plugins/file"
 	"github.com/geekychris/godns/plugins/memory"
@@ -68,6 +70,11 @@ func main() {
 
 	if err := initDNSSEC(dnsServer, cfg); err != nil {
 		logger.Fatalf("Failed to initialize DNSSEC: %v", err)
+	}
+
+	csPlugin, err := initCloudStack(dnsServer, cfg)
+	if err != nil {
+		logger.Fatalf("Failed to initialize cloudstack plugin: %v", err)
 	}
 
 	// Setup signal handling for graceful shutdown
@@ -130,6 +137,10 @@ func main() {
 		logger.Fatalf("Failed to start DNS server: %v", err)
 	case sig := <-sigChan:
 		logger.Infof("Received signal %v, shutting down", sig)
+	}
+
+	if csPlugin != nil {
+		csPlugin.Stop()
 	}
 
 	// Stop the DNS server (this will also stop the REST server if it was set)
@@ -244,4 +255,31 @@ func initDNSSEC(dnsServer *server.DNSServer, cfg *config.Config) error {
 	}
 
 	return nil
+}
+
+// initCloudStack creates the cloudstack registry plugin, registers it as a
+// record provider on dnsServer and starts its background sync. It returns nil
+// when the plugin is disabled. The caller must Stop the returned plugin.
+func initCloudStack(dnsServer *server.DNSServer, cfg *config.Config) (*cloudstack.Plugin, error) {
+	cs := cfg.Plugins.CloudStack
+	if !cs.Enabled {
+		return nil, nil
+	}
+	logger.Infof("Initializing cloudstack plugin (zone %s, registry %s)", cs.Zone, cs.URL)
+
+	feed := cloudstack.NewHTTPFeed(cs.URL, cs.Token, cs.RequestTimeout, logger)
+	plugin, err := cloudstack.New(cloudstack.Config{
+		Zone:           cs.Zone,
+		MaxStaleness:   cs.MaxStaleness,
+		TTL:            cs.TTL,
+		ResyncInterval: cs.ResyncInterval,
+		Logger:         logger,
+	}, feed)
+	if err != nil {
+		return nil, err
+	}
+
+	dnsServer.RegisterRecordProvider(plugin)
+	plugin.Start(context.Background())
+	return plugin, nil
 }

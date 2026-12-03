@@ -2,10 +2,10 @@ package server
 
 import (
 	"fmt"
+	"github.com/geekychris/godns/internal/config"
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/geekychris/godns/internal/config"
 	"net"
 	"testing"
 	"time"

@@ -99,7 +99,9 @@ func (s *state) rev() int64 {
 // lastSync, so staleness is measured from the moment contact was lost.
 func (s *state) setConnected(c bool, now time.Time) {
 	s.mu.Lock()
+	if c || s.connected { // failed reconnect attempts must not refresh lastSync
+		s.lastSync = now
+	}
 	s.connected = c
-	s.lastSync = now
 	s.mu.Unlock()
 }
