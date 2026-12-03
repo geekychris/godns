@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/metrics"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/metrics"
 )
 
 // TestMetricsEndpoint verifies that /metrics is mounted on the REST router

@@ -12,12 +12,12 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/rest"
-	"github.com/yourusername/godns/internal/server"
-	"github.com/yourusername/godns/plugins/dnssec"
-	"github.com/yourusername/godns/plugins/file"
-	"github.com/yourusername/godns/plugins/memory"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/rest"
+	"github.com/geekychris/godns/internal/server"
+	"github.com/geekychris/godns/plugins/dnssec"
+	"github.com/geekychris/godns/plugins/file"
+	"github.com/geekychris/godns/plugins/memory"
 )
 
 var (

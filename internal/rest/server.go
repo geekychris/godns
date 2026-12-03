@@ -10,9 +10,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/sirupsen/logrus"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/metrics"
-	"github.com/yourusername/godns/plugins/memory"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/metrics"
+	"github.com/geekychris/godns/plugins/memory"
 )
 
 // Server represents the REST API server interface

@@ -11,11 +11,11 @@ import (
 	"github.com/miekg/dns"
 	"github.com/sirupsen/logrus"
 
-	"github.com/yourusername/godns/internal/config"
-	"github.com/yourusername/godns/internal/metrics"
-	"github.com/yourusername/godns/internal/rest"
-	"github.com/yourusername/godns/pkg/api"
-	"github.com/yourusername/godns/plugins/dnssec"
+	"github.com/geekychris/godns/internal/config"
+	"github.com/geekychris/godns/internal/metrics"
+	"github.com/geekychris/godns/internal/rest"
+	"github.com/geekychris/godns/pkg/api"
+	"github.com/geekychris/godns/plugins/dnssec"
 )
 
 // DNSServer represents the DNS server

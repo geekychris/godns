@@ -9,7 +9,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	"github.com/yourusername/godns/pkg/api"
+	"github.com/geekychris/godns/pkg/api"
 )
 
 // MemoryPlugin implements the Resolver interface for in-memory DNS resolution

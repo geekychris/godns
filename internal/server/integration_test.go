@@ -5,7 +5,7 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/yourusername/godns/internal/config"
+	"github.com/geekychris/godns/internal/config"
 	"net"
 	"testing"
 	"time"

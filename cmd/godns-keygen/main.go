@@ -11,7 +11,7 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/yourusername/godns/plugins/dnssec"
+	"github.com/geekychris/godns/plugins/dnssec"
 )
 
 func main() {

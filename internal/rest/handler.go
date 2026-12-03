@@ -10,7 +10,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/sirupsen/logrus"
 
-	"github.com/yourusername/godns/pkg/api"
+	"github.com/geekychris/godns/pkg/api"
 )
 
 // Handler implements the REST API handlers

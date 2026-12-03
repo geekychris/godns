@@ -94,7 +94,7 @@ GoDNS comes with two example plugins:
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/godns.git
+git clone https://github.com/geekychris/godns.git
 cd godns
 
 # Install dependencies
@@ -255,7 +255,7 @@ package myplugin
 import (
 	"net"
 	
-	"github.com/yourusername/godns/pkg/api"
+	"github.com/geekychris/godns/pkg/api"
 )
 
 type MyPlugin struct {
