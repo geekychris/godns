@@ -2,8 +2,12 @@ package rest
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -52,6 +56,11 @@ func NewServer(cfg *config.Config, logger *logrus.Logger, memoryPlugin *memory.M
 
 	// Set up middleware
 	router.Use(server.loggingMiddleware)
+	router.Use(server.authMiddleware)
+
+	if cfg.REST.AuthToken == "" {
+		logger.Warn("rest.auth_token is not set: REST write requests (PUT/DELETE) will be refused; set rest.auth_token or GODNS_REST_TOKEN to enable them")
+	}
 
 	// Create HTTP server
 	addr := fmt.Sprintf("%s:%d", cfg.REST.Address, cfg.REST.Port)
@@ -128,4 +137,55 @@ func (s *RESTServer) loggingMiddleware(next http.Handler) http.Handler {
 			"duration": time.Since(start),
 		}).Debug("REST API request")
 	})
+}
+
+// authMiddleware requires a valid bearer token for every method that is not
+// a read (GET/HEAD/OPTIONS). It fails closed: with no token configured,
+// writes are refused outright. The token is never logged.
+func (s *RESTServer) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		want := s.config.REST.AuthToken
+		if want == "" {
+			s.writeAuthError(w, http.StatusForbidden, "writes are disabled: no REST auth token configured")
+			return
+		}
+
+		got, ok := bearerToken(r.Header.Get("Authorization"))
+		if !ok || !tokensEqual(got, want) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="godns"`)
+			s.logger.WithFields(logrus.Fields{"method": r.Method, "path": r.URL.Path, "remote": r.RemoteAddr}).
+				Warn("REST API: rejected write with missing or invalid bearer token")
+			s.writeAuthError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *RESTServer) writeAuthError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(ErrorResponse{Error: msg})
+}
+
+// bearerToken extracts the token from an "Authorization: Bearer <token>" header.
+func bearerToken(header string) (string, bool) {
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(header[len(prefix):]), true
+}
+
+// tokensEqual compares tokens in constant time (hashing equalises length).
+func tokensEqual(a, b string) bool {
+	ha, hb := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
+	return subtle.ConstantTimeCompare(ha[:], hb[:]) == 1
 }
